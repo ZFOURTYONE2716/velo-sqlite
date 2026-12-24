@@ -61,3 +61,12 @@ sqlite.close(db)
 - `exec` and `query` handle UTF-8 strings with NUL terminators through `std:bridge`.
 - All result cells are returned as strings; NULL cells become `""`.
 - The package currently targets Windows x64 through `winsqlite3.dll`.
+## Linux
+
+Use the Linux backend module with the same API:
+
+```velo
+import "pkg:sqlite/linux" as sqlite
+```
+
+It uses the system `libsqlite3.so.0` (Ubuntu/Debian: `libsqlite3-0`, Alpine: `sqlite-libs`) through dynamic ELF FFI. The same functions are available: `open`, `is_open`, `exec`, `query`, `query_one`, `error`, `close`, `close_err`, and `version`.

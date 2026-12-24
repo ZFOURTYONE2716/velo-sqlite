@@ -1,0 +1,147 @@
+// Linux x64 backend for pkg:sqlite (same API as sqlite.velo).
+// Requires libsqlite3.so.0 (Alpine: sqlite-libs; Debian/Ubuntu: libsqlite3-0).
+
+import "std:bridge" as b
+
+extern "libsqlite3.so.0":
+    dfn sqlite3_open(filename: Ptr, ppDb: Ptr) -> Int
+    dfn sqlite3_close(db: Ptr) -> Int
+    dfn sqlite3_errmsg(db: Ptr) -> Ptr
+    dfn sqlite3_exec(db: Ptr, sql: Ptr, cb: Ptr, arg: Ptr, err: Ptr) -> Int
+    dfn sqlite3_prepare_v2(db: Ptr, sql: Ptr, n: Int, stmt: Ptr, tail: Ptr) -> Int
+    dfn sqlite3_step(stmt: Ptr) -> Int
+    dfn sqlite3_finalize(stmt: Ptr) -> Int
+    dfn sqlite3_column_count(stmt: Ptr) -> Int
+    dfn sqlite3_column_type(stmt: Ptr, c: Int) -> Int
+    dfn sqlite3_column_text(stmt: Ptr, c: Int) -> Ptr
+    dfn sqlite3_column_bytes(stmt: Ptr, c: Int) -> Int
+    dfn sqlite3_libversion() -> Ptr
+
+const SQLITE_OK = 0
+const SQLITE_ROW = 100
+const SQLITE_DONE = 101
+
+struct Db:
+    handle: Ptr
+    path: Str
+    ok: Bool
+
+dfn _null() -> Ptr:
+    [unlock-memory-partial]:
+        return @pfrombits(0)
+
+dfn _bits(p: Ptr) -> Int:
+    var r = 0
+    [unlock-memory-partial]:
+        r = @pbits(p)
+    return r
+
+dfn _get(cell: Ptr) -> Ptr:
+    var r = _null()
+    [unlock-memory-partial]:
+        r = @pfrombits(@load_u64(cell))
+    return r
+
+dfn _clen(p: Ptr) -> Int:
+    var n = 0
+    var bits = _bits(p)
+    [unlock-memory-partial]:
+        while @load_u8(@pfrombits(bits + n)) != 0:
+            n = n + 1
+    return n
+
+dfn _cstr(p: Ptr) -> Str:
+    if _bits(p) == 0:
+        return ""
+    return b.str_from_bytes(p, _clen(p))
+
+dfn open(path: Str) -> Db:
+    var cell = @alloc(8)
+    [unlock-memory-partial]:
+        @store_u64(cell, 0)
+    let cp = b.cstr_borrow(path)
+    let rc = sqlite3_open(cp, cell)
+    b.free_cstr(cp)
+    let h = _get(cell)
+    @free(cell)
+    if rc != SQLITE_OK:
+        if _bits(h) != 0:
+            sqlite3_close(h)
+        return Db(_null(), path, false)
+    return Db(h, path, true)
+
+dfn is_open(db: Db) -> Bool:
+    return db.ok and _bits(db.handle) != 0
+
+dfn close(db: Db) -> Unit:
+    if _bits(db.handle) != 0:
+        sqlite3_close(db.handle)
+    return
+
+dfn close_err(db: Db) -> Bool:
+    if _bits(db.handle) == 0:
+        return true
+    return sqlite3_close(db.handle) == SQLITE_OK
+
+dfn error(db: Db) -> Str:
+    if _bits(db.handle) == 0:
+        return "database is not open"
+    return _cstr(sqlite3_errmsg(db.handle))
+
+dfn exec(db: Db, sql: Str) -> Bool:
+    if not is_open(db):
+        return false
+    let cp = b.cstr_borrow(sql)
+    let rc = sqlite3_exec(db.handle, cp, _null(), _null(), _null())
+    b.free_cstr(cp)
+    return rc == SQLITE_OK
+
+dfn query(db: Db, sql: Str) -> [[Str]]:
+    var rows: [[Str]] = make_array(0, make_array(0, ""))
+    if not is_open(db):
+        return rows
+    var cell = @alloc(8)
+    [unlock-memory-partial]:
+        @store_u64(cell, 0)
+    let cp = b.cstr_borrow(sql)
+    let rc = sqlite3_prepare_v2(db.handle, cp, 0 - 1, cell, _null())
+    b.free_cstr(cp)
+    let stmt = _get(cell)
+    @free(cell)
+    if rc != SQLITE_OK or _bits(stmt) == 0:
+        if _bits(stmt) != 0:
+            sqlite3_finalize(stmt)
+        return rows
+    let cols = sqlite3_column_count(stmt)
+    var step = SQLITE_ROW
+    var guard = 0
+    while step == SQLITE_ROW and guard < 10000000:
+        step = sqlite3_step(stmt)
+        if step == SQLITE_ROW:
+            var row: [Str] = make_array(0, "")
+            var c = 0
+            while c < cols:
+                let typ = sqlite3_column_type(stmt, c)
+                if typ == 5:
+                    push(row, "")
+                else:
+                    let tp = sqlite3_column_text(stmt, c)
+                    let ln = sqlite3_column_bytes(stmt, c)
+                    if _bits(tp) == 0 or ln <= 0:
+                        push(row, "")
+                    else:
+                        push(row, b.str_from_bytes(tp, ln))
+                c = c + 1
+            push(rows, row)
+        guard = guard + 1
+    sqlite3_finalize(stmt)
+    return rows
+
+dfn query_one(db: Db, sql: Str) -> [Str]:
+    let rows = query(db, sql)
+    if len(rows) == 0:
+        return make_array(0, "")
+    return rows[0]
+
+dfn version() -> Str:
+    return _cstr(sqlite3_libversion())
