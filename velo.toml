@@ -1,0 +1,6 @@
+[package]
+name = "sqlite"
+version = "0.1.0"
+description = "SQLite bridge for Velocodex (sqlite3.dll, Windows x64)."
+type = "lib"
+src = "src"

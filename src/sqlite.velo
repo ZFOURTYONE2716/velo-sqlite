@@ -1,0 +1,172 @@
+// Velocodex SQLite package (pkg:sqlite), Windows x64 bridge to sqlite3.dll.
+// Import with: import "pkg:sqlite" as sqlite
+//
+// Requires sqlite3.dll next to the executable or on PATH.
+
+import "std:bridge" as b
+
+const SQLITE_OK = 0
+const SQLITE_ROW = 100
+const SQLITE_DONE = 101
+
+struct Db:
+    handle: Ptr
+    path: Str
+    ok: Bool
+
+const SQLITE_DLL = "winsqlite3.dll"
+
+dfn _null() -> Ptr:
+    [unlock-memory-partial]:
+        return @pfrombits(0)
+
+dfn _sym(name: Str) -> Ptr:
+    return @dlsym(@dlopen(SQLITE_DLL), name)
+
+dfn _ptr(v: Int) -> Ptr:
+    [unlock-memory-partial]:
+        return @pfrombits(v)
+
+dfn _bits(p: Ptr) -> Int:
+    var r = 0
+    [unlock-memory-partial]:
+        r = @pbits(p)
+    return r
+
+dfn _cell_get(cell: Ptr) -> Ptr:
+    var r = _null()
+    [unlock-memory-partial]:
+        r = @pfrombits(@load_u64(cell))
+    return r
+
+dfn _cstr_len(p: Ptr) -> Int:
+    var n = 0
+    var bits = _bits(p)
+    [unlock-memory-partial]:
+        while @load_u8(@pfrombits(bits + n)) != 0:
+            n = n + 1
+    return n
+
+dfn _cstr(p: Ptr) -> Str:
+    if _bits(p) == 0:
+        return ""
+    return b.str_from_bytes(p, _cstr_len(p))
+
+dfn open(path: Str) -> Db:
+    var cell = @alloc(8)
+    [unlock-memory-partial]:
+        @store_u64(cell, 0)
+    var cp = b.cstr_borrow(path)
+    var rc = 0
+    let sym = _sym("sqlite3_open")
+    [unlock-memory-partial]:
+        rc = @call_ptr(sym, cp, cell)
+    b.free_cstr(cp)
+    var h = _cell_get(cell)
+    @free(cell)
+    if rc != SQLITE_OK:
+        if _bits(h) != 0:
+            [unlock-memory-partial]:
+                @call_ptr(_sym("sqlite3_close"), h)
+        return Db(_null(), path, false)
+    return Db(h, path, true)
+
+dfn is_open(db: Db) -> Bool:
+    return db.ok and _bits(db.handle) != 0
+
+dfn close(db: Db) -> Unit:
+    if _bits(db.handle) != 0:
+        [unlock-memory-partial]:
+            @call_ptr(_sym("sqlite3_close"), db.handle)
+    return
+
+dfn close_err(db: Db) -> Bool:
+    if _bits(db.handle) == 0:
+        return true
+    var rc = 0
+    [unlock-memory-partial]:
+        rc = @call_ptr(_sym("sqlite3_close"), db.handle)
+    return rc == SQLITE_OK
+
+dfn error(db: Db) -> Str:
+    if _bits(db.handle) == 0:
+        return "database is not open"
+    var p = _null()
+    [unlock-memory-partial]:
+        p = _ptr(@call_ptr(_sym("sqlite3_errmsg"), db.handle))
+    return _cstr(p)
+
+dfn exec(db: Db, sql: Str) -> Bool:
+    if not is_open(db):
+        return false
+    var cp = b.cstr_borrow(sql)
+    var rc = 1
+    [unlock-memory-partial]:
+        rc = @call_ptr(_sym("sqlite3_exec"), db.handle, cp, 0, 0, 0)
+    b.free_cstr(cp)
+    return rc == SQLITE_OK
+
+dfn query(db: Db, sql: Str) -> [[Str]]:
+    var rows: [[Str]] = make_array(0, make_array(0, ""))
+    if not is_open(db):
+        return rows
+    var cell = @alloc(8)
+    [unlock-memory-partial]:
+        @store_u64(cell, 0)
+    var cp = b.cstr_borrow(sql)
+    var rc = 1
+    [unlock-memory-partial]:
+        rc = @call_ptr(_sym("sqlite3_prepare_v2"), db.handle, cp, 0 - 1, cell, 0)
+    b.free_cstr(cp)
+    var stmt = _cell_get(cell)
+    @free(cell)
+    if rc != SQLITE_OK or _bits(stmt) == 0:
+        if _bits(stmt) != 0:
+            [unlock-memory-partial]:
+                @call_ptr(_sym("sqlite3_finalize"), stmt)
+        return rows
+    var cols = 0
+    [unlock-memory-partial]:
+        cols = @call_ptr(_sym("sqlite3_column_count"), stmt)
+    var step = SQLITE_ROW
+    var guard = 0
+    while step == SQLITE_ROW and guard < 10000000:
+        [unlock-memory-partial]:
+            step = @call_ptr(_sym("sqlite3_step"), stmt)
+        if step == SQLITE_ROW:
+            var row: [Str] = make_array(0, "")
+            var c = 0
+            while c < cols:
+                var typ = 5
+                [unlock-memory-partial]:
+                    typ = @call_ptr(_sym("sqlite3_column_type"), stmt, c)
+                if typ == 5:
+                    push(row, "")
+                else:
+                    var tp = _null()
+                    var ln = 0
+                    [unlock-memory-partial]:
+                        tp = _ptr(@call_ptr(_sym("sqlite3_column_text"), stmt, c))
+                        ln = @call_ptr(_sym("sqlite3_column_bytes"), stmt, c)
+                    if _bits(tp) == 0 or ln <= 0:
+                        push(row, "")
+                    else:
+                        push(row, b.str_from_bytes(tp, ln))
+                c = c + 1
+            push(rows, row)
+        guard = guard + 1
+    [unlock-memory-partial]:
+        @call_ptr(_sym("sqlite3_finalize"), stmt)
+    return rows
+
+dfn query_one(db: Db, sql: Str) -> [Str]:
+    let rows = query(db, sql)
+    if len(rows) == 0:
+        return make_array(0, "")
+    return rows[0]
+
+dfn version() -> Str:
+    var p = _null()
+    [unlock-memory-partial]:
+        p = _ptr(@call_ptr(_sym("sqlite3_libversion")))
+    return _cstr(p)

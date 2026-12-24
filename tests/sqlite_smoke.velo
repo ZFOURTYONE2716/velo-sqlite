@@ -1,0 +1,28 @@
+import "../src/sqlite.velo" as sqlite
+
+dfn expect(ok: Bool, msg: Str) -> Unit:
+    if not ok:
+        panic(msg)
+    return
+
+let path = "build/tmp/sqlite_smoke.db"
+if file_exists(path):
+    remove_file(path)
+let db = sqlite.open(path)
+expect(sqlite.is_open(db), "open failed: " + sqlite.error(db))
+expect(sqlite.exec(db, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, score INTEGER)"), "create")
+expect(sqlite.exec(db, "INSERT INTO users (name, score) VALUES ('Ada', 42), ('Lin', 29)"), "insert")
+let rows = sqlite.query(db, "SELECT id, name, score FROM users ORDER BY id")
+expect(len(rows) == 2, "row count")
+expect(rows[0][1] == "Ada" and rows[0][2] == "42", "row 0")
+expect(rows[1][1] == "Lin" and rows[1][2] == "29", "row 1")
+let one = sqlite.query_one(db, "SELECT name FROM users WHERE score = 29")
+expect(len(one) == 1 and one[0] == "Lin", "query_one")
+expect(sqlite.exec(db, "UPDATE users SET score = 50 WHERE name = 'Ada'"), "update")
+let r2 = sqlite.query_one(db, "SELECT score FROM users WHERE name = 'Ada'")
+expect(r2[0] == "50", "update read")
+expect(not sqlite.exec(db, "NOT VALID SQL"), "bad sql should fail")
+expect(len(sqlite.error(db)) > 0, "error message")
+sqlite.close(db)
+remove_file(path)
+println("sqlite smoke: PASS version=" + sqlite.version())
