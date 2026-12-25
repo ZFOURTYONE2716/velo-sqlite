@@ -11,7 +11,7 @@ SQLite bridge for Velocodex. Uses the Windows system `winsqlite3.dll`.
 
 ```toml
 [dependencies]
-sqlite = "github:ZFOURTYONE2716/velo-sqlite"
+sqlite = "github:velocodex-dev/velo-sqlite"
 ```
 
 Or:
